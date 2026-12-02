@@ -124,6 +124,74 @@ void SSD16xx_WriteRam(epd_model_t* epd, bool begin, bool black, uint8_t* data, u
     }
 }
 
+// Raw black/white plane for differential (display mode 2) refresh on SSD1683 BWR.
+// In mode 2 the controller uses RAM1 as the new image and RAM2 as the image now on
+// the panel. Both use 1 = white. Pixels that are equal in both planes are not driven.
+// Reference: GxEPD2 GxEPD2_420c_GDEY042Z98 (writeImageToCurrent / writeImageToPrevious).
+static void SSD16xx_WritePlane(epd_model_t* epd, bool previous, uint8_t* black, uint16_t x, uint16_t y, uint16_t w,
+                               uint16_t h) {
+    if (epd->ic != DRV_IC_SSD1683) return;
+    uint16_t wb = (w + 7) / 8;
+    x -= x % 8;
+    w = wb * 8;
+    if (x + w > epd->width || y + h > epd->height) return;
+
+    SSD16xx_SetWindow(epd, x, y, w, h);
+    EPD_WriteCmd(previous ? SSD16xx_WRITE_RAM2 : SSD16xx_WRITE_RAM1);
+    for (uint16_t i = 0; i < h; i++) {
+        for (uint16_t j = 0; j < wb; j++) EPD_WriteByte(black ? black[j + i * wb] : 0xFF);
+    }
+}
+
+// Black/white differential refresh with the factory mode 2 waveform (0x22 = 0xDC:
+// clock on, analog on, load LUT, display mode 2, display). Red is not available.
+// The controller picks the mode 2 waveform by the value in the temperature register:
+// either the built-in sensor (temp == EPD_TEMP_SENSOR, via 0xB1) or a fixed value.
+// GxEPD2 uses 90 C (0x5A) on GDEY042Z98 and measured about 1.46 s.
+// Returns the BUSY time in ms.
+static uint16_t SSD16xx_RefreshBW(epd_model_t* epd, int16_t temp, int8_t* sensor) {
+    if (epd->ic != DRV_IC_SSD1683) return 0;
+    SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    EPD_Write(SSD16xx_DISP_CTRL1, 0x00, 0x00);
+    if (temp == EPD_TEMP_SENSOR) {
+        SSD16xx_Update(0xB1);  // load temperature from the built-in sensor
+        SSD16xx_WaitBusy(500);
+        // Do not read the value back (0x1B): on this panel the read made the next
+        // 0xDC refresh end after 96 ms with no change (SG3Q test, 2 Dec 2026).
+        (void)sensor;
+    } else {
+        // First byte = whole degrees C (two's complement), second byte = fraction (GxEPD2: 0x5A, 0x00 = 90 C).
+        EPD_Write(SSD16xx_TSENSOR_WRITE, (uint8_t)(int8_t)temp, 0x00);
+    }
+    SSD16xx_Update(0xDC);
+    delay(2);
+    uint16_t busy_ms = 2 + EPD_TimeBusy(30000);
+    SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    return busy_ms;
+}
+
+// Black/white differential refresh with a waveform table from the host.
+// 0xB1 first loads the panel's own temperature, waveform and voltages from OTP;
+// 0x32 then replaces only the 227-byte table (WS 0-226), so the factory VCOM and
+// source voltages stay. 0x22 = 0xCF: clock, analog, display in black/white mode
+// with the table in the register (no OTP load), then analog and oscillator off.
+// In black/white mode RAM 0x26 (old image) and RAM 0x24 (new image) select the
+// LUT per pixel: 00 LUTBB, 01 LUTWB, 10 LUTBW, 11 LUTWW (SSD1683 Table 6-5).
+static uint16_t SSD16xx_RefreshLUT(epd_model_t* epd, const uint8_t* lut) {
+    if (epd->ic != DRV_IC_SSD1683 || !lut) return 0;
+    SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    EPD_Write(SSD16xx_DISP_CTRL1, 0x00, 0x00);
+    SSD16xx_Update(0xB1);
+    SSD16xx_WaitBusy(500);
+    EPD_WriteCmd(SSD16xx_WRITE_LUT);
+    for (uint16_t i = 0; i < 227; i++) EPD_WriteByte(lut[i]);
+    SSD16xx_Update(0xCF);
+    delay(2);
+    uint16_t busy_ms = 2 + EPD_TimeBusy(30000);
+    SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    return busy_ms;
+}
+
 void SSD16xx_Sleep(epd_model_t* epd) {
     EPD_Write(SSD16xx_SLEEP_MODE, epd->ic == DRV_IC_SSD1683 ? 0x11 : 0x01);
     delay(100);
@@ -138,6 +206,9 @@ static const epd_driver_t epd_drv_ssd16xx = {
     .sleep = SSD16xx_Sleep,
     .read_temp = SSD16xx_ReadTemp,
     .read_busy = SSD16xx_ReadBusy,
+    .write_plane = SSD16xx_WritePlane,
+    .refresh_bw = SSD16xx_RefreshBW,
+    .refresh_lut = SSD16xx_RefreshLUT,
 };
 
 // SSD1619 400x300 Black/White/Red

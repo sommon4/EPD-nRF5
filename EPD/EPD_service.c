@@ -36,6 +36,78 @@ static epd_countdown_t countdown;
 static gui_rain_forecast_t singapore_forecast;
 static uint16_t completed_refreshes;
 
+// Clock refresh policy: a full three-colour refresh on the hour and after any change
+// from the portal; a black/white differential refresh for the other minutes.
+enum { PARTIAL_UNTESTED = 0, PARTIAL_WORKING = 1, PARTIAL_DISABLED = 2 };
+enum { PARTIAL_MIN_MS = 300, PARTIAL_MAX_MS = 12000 };
+static uint8_t partial_variant = 2;  // 0: full every minute, 1: 90 C, 2: built-in sensor, 3: partial_temp,
+                                     // 4: waveform table partial_lut
+static uint8_t partial_temp = 25;    // mode 3 waveform temperature, degrees C
+static int8_t sensor_temp = -128;    // last built-in sensor reading, -128 = not read
+static uint8_t partial_state;
+static uint16_t partial_busy_ms;
+static uint16_t partial_count;
+static uint16_t full_count;
+static uint32_t shown_minute;  // timestamp of the face now on the panel, 0 = unknown
+static bool needs_full = true;
+
+#define CLOCK_REFRESH_TAG 0xA0
+static uint8_t stored_clock_refresh(const epd_config_t* config) {
+    uint8_t value = config->clock_refresh;
+    return (value & 0xF8) == CLOCK_REFRESH_TAG && (value & 0x07) <= 4 ? value & 0x07 : 2;
+}
+
+// Mode 4 waveform table for SSD1683 black/white mode (0x32, 227 bytes): five LUT blocks
+// (LUTC, LUTBB, LUTWB, LUTBW, LUTWW) of six 7-byte rows {RP, A, B, C, D, SR_AB, SR_CD};
+// each phase byte = VS << 6 | frames, VS 00 VSS, 01 VSH1 (black), 10 VSL (white).
+// Then two reserved rows, FR (0x02 = 50 Hz) and two XON bytes. Layout: Waveshare
+// EPD_4in2_V2 / Adafruit SSD1683_GRAY4_LUT; polarity: GxEPD2 SSD1680 lut_partial.
+// Only pixels that change are driven: LUTWB (black -> white) VSL, LUTBW (white -> black) VSH1.
+enum { LUT_ROW = 7, LUT_BLOCK = 6 * LUT_ROW, LUT_SIZE = 227, LUT_FRAMES = 15, LUT_REPEAT = 2 };
+static uint8_t partial_lut[LUT_SIZE];
+static bool partial_lut_uploaded;
+
+static void partial_lut_default(void) {
+    static const uint8_t vs[5] = {0, 0, 2, 1, 0};
+    memset(partial_lut, 0, sizeof(partial_lut));
+    for (uint8_t block = 0; block < 5; block++) {
+        uint8_t* row = &partial_lut[block * LUT_BLOCK];
+        row[0] = LUT_REPEAT;
+        row[1] = (uint8_t)(vs[block] << 6 | LUT_FRAMES);
+        row[5] = 1;
+        row[6] = 1;
+    }
+    partial_lut[224] = 0x02;
+    partial_lut_uploaded = false;
+}
+
+static int16_t partial_waveform_temp(void) {
+    switch (partial_variant) {
+        case 2: return EPD_TEMP_SENSOR;
+        case 3: return partial_temp;
+        default: return 90;
+    }
+}
+
+typedef struct {
+    epd_model_t* epd;
+    bool previous;
+} epd_plane_t;
+
+static void epd_write_plane(void* user, uint8_t* black, uint8_t* color, uint16_t x, uint16_t y, uint16_t w,
+                            uint16_t h) {
+    UNUSED_PARAMETER(color);
+    epd_plane_t* plane = (epd_plane_t*)user;
+    plane->epd->drv->write_plane(plane->epd, plane->previous, black, x, y, w, h);
+}
+
+static bool epd_use_partial(epd_model_t* epd, const epd_gui_update_event_t* event, bool is_clock, bool want_full) {
+    uint32_t now = event->timestamp;
+    return is_clock && !event->force && !want_full && partial_variant && partial_state != PARTIAL_DISABLED &&
+           epd->drv->write_plane && epd->drv->refresh_bw && shown_minute && now > shown_minute &&
+           now % 3600 != 0 && now / 3600 == shown_minute / 3600;
+}
+
 static uint32_t rle_decompress_from(const uint8_t* src, uint32_t src_len, uint32_t* src_pos, uint8_t* dst,
                                     uint32_t dst_len) {
     uint32_t dst_pos = 0;
@@ -82,8 +154,37 @@ static void epd_gui_update(void* p_event_data, uint16_t event_size) {
     if (!is_clock)
         sd_ble_gap_device_name_get((uint8_t*)data.ssid, &dev_name_len);
 
-    DrawGUI(&data, (buffer_callback)epd->drv->write_image, epd);
-    epd->drv->refresh(epd);
+    // Read and clear the flag first, so a portal write during this refresh forces the next one.
+    bool want_full = needs_full;
+    needs_full = false;
+    bool full = true;
+    if (epd_use_partial(epd, event, is_clock, want_full) && (partial_variant != 4 || epd->drv->refresh_lut)) {
+        // Previous plane: the face now on the panel. Current plane: the new face.
+        // Both use the same battery, weather and countdown data, so only the time differs.
+        epd_plane_t plane = {epd, true};
+        data.timestamp = shown_minute;
+        DrawGUI(&data, epd_write_plane, &plane);
+        plane.previous = false;
+        data.timestamp = event->timestamp;
+        DrawGUI(&data, epd_write_plane, &plane);
+        partial_busy_ms = partial_variant == 4 ? epd->drv->refresh_lut(epd, partial_lut)
+                                               : epd->drv->refresh_bw(epd, partial_waveform_temp(), &sensor_temp);
+        if (partial_busy_ms >= PARTIAL_MIN_MS && partial_busy_ms <= PARTIAL_MAX_MS) {
+            partial_state = PARTIAL_WORKING;
+            partial_count++;
+            full = false;
+        } else {
+            // No usable mode 2 waveform: stop partial refresh and restore the face now.
+            partial_state = PARTIAL_DISABLED;
+            epd->drv->init(epd);
+        }
+    }
+    if (full) {
+        DrawGUI(&data, (buffer_callback)epd->drv->write_image, epd);
+        epd->drv->refresh(epd);
+        full_count++;
+    }
+    shown_minute = is_clock ? event->timestamp - event->timestamp % 60 : 0;
     epd->drv->sleep(epd);
     nrf_delay_ms(200);  // for sleep
     EPD_GPIO_Uninit();
@@ -141,6 +242,10 @@ static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t len
     NRF_LOG_DEBUG("[EPD]: on_write LEN=%d\n", length);
     NRF_LOG_HEXDUMP_DEBUG(p_data, length);
     if (p_data == NULL || length <= 0) return;
+    if (p_data[0] != EPD_CMD_GET_SG_STATUS && !(p_data[0] == EPD_CMD_CLOCK_REFRESH && length == 1)) {
+        needs_full = true;
+        if (p_data[0] < EPD_CMD_SET_TIME || p_data[0] >= EPD_CMD_WRITE_IMAGE) shown_minute = 0;
+    }
 
     switch (p_data[0]) {
         case EPD_CMD_SET_PINS:
@@ -255,6 +360,44 @@ static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t len
                                 completed_refreshes >> 8, completed_refreshes};
             memcpy(&status[10], singapore_forecast.precipitation, SG_FORECAST_DAYS);
             ble_epd_string_send(p_epd, status, sizeof(status));
+        } break;
+
+        case EPD_CMD_CLOCK_REFRESH: {
+            // 0x26: report. 0x26 <mode>: set mode 0 (full every minute), 1 (90 C), 2 (built-in sensor),
+            // 4 (waveform table). 0x26 3 <temp>: partial refresh with the waveform for <temp> C (0..100).
+            if (length > 3) return;
+            if (length >= 2) {
+                if (p_data[1] > 4 || (p_data[1] == 3) != (length == 3)) return;
+                if (length == 3 && p_data[2] > 100) return;
+                partial_variant = p_data[1];
+                if (length == 3) partial_temp = p_data[2];
+                partial_state = PARTIAL_UNTESTED;
+                if (p_epd->config.clock_refresh != (CLOCK_REFRESH_TAG | partial_variant) ||
+                    p_epd->config.clock_refresh_temp != partial_temp) {
+                    p_epd->config.clock_refresh = CLOCK_REFRESH_TAG | partial_variant;
+                    p_epd->config.clock_refresh_temp = partial_temp;
+                    epd_config_write(&p_epd->config);
+                }
+            }
+            uint8_t status[] = {'S', 'P', '3', partial_variant, partial_state, partial_busy_ms >> 8, partial_busy_ms,
+                                partial_count >> 8, partial_count, full_count >> 8, full_count,
+                                partial_temp, (uint8_t)sensor_temp, partial_lut_uploaded};
+            ble_epd_string_send(p_epd, status, sizeof(status));
+        } break;
+
+        case EPD_CMD_CLOCK_LUT: {
+            // 0x27 <offset> <bytes...>: write into the mode 4 table (RAM only, default after restart).
+            // 0x27 0xFF: restore the built-in table. Any write resets the partial state to untested.
+            if (length < 2) return;
+            if (p_data[1] == 0xFF && length == 2) {
+                partial_lut_default();
+            } else {
+                uint16_t start = p_data[1], count = length - 2;
+                if (count == 0 || start + count > LUT_SIZE) return;
+                memcpy(&partial_lut[start], &p_data[2], count);
+                partial_lut_uploaded = true;
+            }
+            partial_state = PARTIAL_UNTESTED;
         } break;
 
         case EPD_CMD_WRITE_IMAGE: {
@@ -456,6 +599,10 @@ uint32_t ble_epd_init(ble_epd_t* p_epd) {
         epd_config_write(&p_epd->config);
     }
 
+    partial_lut_default();
+    partial_variant = stored_clock_refresh(&p_epd->config);
+    partial_temp = p_epd->config.clock_refresh_temp <= 100 ? p_epd->config.clock_refresh_temp : 25;
+
     // load config
     EPD_GPIO_Load(&p_epd->config);
 
@@ -484,10 +631,10 @@ uint32_t ble_epd_string_send(ble_epd_t* p_epd, uint8_t* p_string, uint16_t lengt
 }
 
 void ble_epd_on_timer(ble_epd_t* p_epd, uint32_t timestamp, bool force_update) {
-    // Clock mode redraws the whole face on each minute boundary.
+    // Clock mode redraws on each minute boundary; epd_gui_update chooses full or partial.
     if (force_update || (p_epd->config.display_mode == MODE_CALENDAR && timestamp % 86400 == 0) ||
         (p_epd->config.display_mode == MODE_CLOCK && timestamp % 60 == 0)) {
-        epd_gui_update_event_t event = {p_epd, timestamp};
+        epd_gui_update_event_t event = {p_epd, timestamp, force_update};
         app_sched_event_put(&event, sizeof(epd_gui_update_event_t), epd_gui_update);
     }
 }

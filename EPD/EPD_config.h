@@ -17,6 +17,8 @@ typedef struct {
     uint8_t en_pin;
     uint8_t display_mode;
     uint8_t week_start;
+    uint8_t clock_refresh;       // 0xA0 | mode (0..4) for the clock minute refresh; any other value = default
+    uint8_t clock_refresh_temp;  // mode 3 waveform temperature in degrees C (0..100); other values = 25
 } epd_config_t;
 
 #define EPD_CONFIG_SIZE (sizeof(epd_config_t) / sizeof(uint8_t))

@@ -177,6 +177,16 @@ typedef struct epd_driver {
     void (*sleep)(epd_model_t* epd);       /**< Enter sleep mode */
     int8_t (*read_temp)(epd_model_t* epd); /**< Read temperature from driver chip */
     bool (*read_busy)(epd_model_t* epd);   /**< Read busy pin level */
+    /** Optional. Write a raw black/white bitmap to the current (RAM1) or previous (RAM2) plane. */
+    void (*write_plane)(epd_model_t* epd, bool previous, uint8_t* black, uint16_t x, uint16_t y, uint16_t w,
+                        uint16_t h);
+    /** Optional. Black/white differential refresh. temp: waveform temperature in degrees C, or
+     *  EPD_TEMP_SENSOR to use the built-in sensor; *sensor receives the sensor value when read.
+     *  Returns the BUSY time in ms, or 0 if unsupported. */
+    uint16_t (*refresh_bw)(epd_model_t* epd, int16_t temp, int8_t* sensor);
+    /** Optional. Black/white differential refresh with a host waveform table (SSD1683: 227 bytes for 0x32).
+     *  Returns the BUSY time in ms, or 0 if unsupported. */
+    uint16_t (*refresh_lut)(epd_model_t* epd, const uint8_t* lut);
 } epd_driver_t;
 
 #define LOW (0x0)
@@ -219,6 +229,8 @@ void EPD_FillRAM(uint8_t cmd, uint8_t value, uint32_t len);
 void EPD_Reset(bool status, uint16_t duration);
 bool EPD_ReadBusy(void);
 void EPD_WaitBusy(bool status, uint16_t timeout);
+uint16_t EPD_TimeBusy(uint16_t timeout);
+#define EPD_TEMP_SENSOR (-1000)
 
 // LED
 void EPD_LED_ON(void);

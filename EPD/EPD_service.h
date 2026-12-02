@@ -42,7 +42,7 @@ void ble_epd_evt_handler(ble_evt_t const* p_ble_evt, void* p_context);
 #define BLE_EPD_DEF(_name) static ble_epd_t _name;
 #endif
 
-#define APP_VERSION "SG3-nrf52811"
+#define APP_VERSION "SG3S-nrf52811"
 
 #define BLE_UUID_EPD_SVC_BASE \
     {{0XEC, 0X5A, 0X67, 0X1C, 0XC1, 0XB6, 0X46, 0XFB, 0X8D, 0X91, 0X28, 0XD8, 0X22, 0X36, 0X75, 0X62}}
@@ -75,6 +75,8 @@ enum EPD_CMDS {
     EPD_CMD_SET_COUNTDOWN = 0x22,  /** < set or clear the clock event countdown */
     EPD_CMD_SET_SG_FORECAST = 0x24, /** < set Singapore rain and optional outdoor temperature */
     EPD_CMD_GET_SG_STATUS = 0x25,   /** < report the countdown, forecast and last refresh */
+    EPD_CMD_CLOCK_REFRESH = 0x26,   /** < report or set the clock minute refresh mode */
+    EPD_CMD_CLOCK_LUT = 0x27,       /** < write the mode 4 waveform table: offset, data... */
 
     EPD_CMD_WRITE_IMAGE = 0x30, /** < write image data to EPD ram */
 
@@ -106,6 +108,7 @@ typedef struct {
 typedef struct {
     ble_epd_t* p_epd;
     uint32_t timestamp;
+    bool force;
 } epd_gui_update_event_t;
 
 #define EPD_GUI_SCHD_EVENT_DATA_SIZE sizeof(epd_gui_update_event_t)

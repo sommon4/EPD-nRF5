@@ -227,6 +227,17 @@ void EPD_WaitBusy(bool status, uint16_t timeout) {
         EPD_LED_OFF();
 }
 
+// Wait while BUSY is high and return the elapsed time in ms.
+uint16_t EPD_TimeBusy(uint16_t timeout) {
+    uint16_t elapsed = 0;
+    while (EPD_ReadBusy() && elapsed < timeout) {
+        if (elapsed % 100 == 0) app_feed_wdt();
+        delay(1);
+        elapsed++;
+    }
+    return elapsed;
+}
+
 // lED
 void EPD_LED_ON(void) {
     if (EPD_LED_PIN != 0xFF) digitalWrite(EPD_LED_PIN, LOW);
