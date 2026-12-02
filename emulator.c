@@ -224,7 +224,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 .height = BITMAP_HEIGHT,
                 .timestamp = g_display_time,
                 .week_start = g_week_start,
-                .temperature = 25,
                 .voltage = 2920,
                 .ssid = "NRF_EPD_84AC",
             };
