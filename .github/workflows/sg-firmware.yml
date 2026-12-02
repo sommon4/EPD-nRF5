@@ -1,0 +1,48 @@
+name: Firmware (SG)
+
+# Builds the nRF52811 English Singapore firmware with Arm GNU Toolchain 14.2.Rel1,
+# makes the signed application-only DFU package and compares the HEX with sg/firmware/sg3t.hex.
+on:
+  push:
+    paths:
+      - "EPD/**"
+      - "GUI/**"
+      - "main.c"
+      - "Keil/**"
+      - "sg/build/**"
+      - "sg/firmware/**"
+      - ".github/workflows/sg-firmware.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Arm GNU Toolchain 14.2.Rel1
+        run: |
+          curl -sSL -o gcc.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+          tar xJf gcc.tar.xz
+          echo "$PWD/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin" >> "$GITHUB_PATH"
+      - name: Install Python packages
+        run: python3 -m pip install cryptography
+      - name: Build
+        run: |
+          arm-none-eabi-gcc --version | head -1
+          python3 sg/build/build_nrf52811.py . build
+          arm-none-eabi-objcopy -I ihex -O binary build/EPD-nRF52811-English.hex app.bin
+          python3 sg/build/make_dfu.py app.bin tools/priv.pem sg3t-dfu.zip
+      - name: Compare with the committed HEX
+        run: |
+          if cmp -s build/EPD-nRF52811-English.hex sg/firmware/sg3t.hex; then
+            echo "Build matches sg/firmware/sg3t.hex byte for byte."
+          else
+            echo "::warning::Build differs from sg/firmware/sg3t.hex (expected after source changes)."
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-sg
+          path: |
+            build/EPD-nRF52811-English.hex
+            sg3t-dfu.zip

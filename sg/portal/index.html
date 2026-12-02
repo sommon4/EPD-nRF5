@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <title>E-paper Clock</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap bar-content">
+      <div class="brand"><span aria-hidden="true" class="mark">▦</span> E-paper Clock</div>
+      <span class="zone">Singapore time <span aria-hidden="true">·</span> UTC+8</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="title-row">
+      <div>
+        <h1>Clock controls</h1>
+        <p>Set your countdown and send Singapore’s forecast to your e-paper display.</p>
+      </div>
+      <span class="status-pill" id="connection-pill" data-connected="false">
+        <i aria-hidden="true"></i><span id="connection-label">Disconnected</span>
+      </span>
+    </div>
+    <div class="grid">
+      <section class="card screen-card" aria-labelledby="preview-heading">
+        <div class="card-top">
+          <h2 id="preview-heading">Display preview</h2>
+          <span class="dimension">400 × 300</span>
+        </div>
+        <div class="device-shell">
+          <div class="device-screen">
+            <div class="screen-top">
+              <span id="preview-date">—</span><span id="preview-temperature">SG temp —</span>
+            </div>
+            <div class="clock" id="preview-clock">--:--</div>
+            <div class="screen-bottom">
+              <div><span id="preview-event-title">Countdown</span><strong id="preview-event-days">Set a date</strong></div>
+              <div><span>SG rain today</span><strong id="preview-rain">—</strong></div>
+            </div>
+          </div>
+        </div>
+        <p class="note">The preview uses the settings on this page. Send them over Bluetooth to update the clock.</p>
+      </section>
+      <section class="card connection-card" aria-labelledby="device-heading">
+        <div class="card-top"><h2 id="device-heading">Your device</h2></div>
+        <p id="device-info">Use Chrome on a computer within Bluetooth range of the clock. Close any other clock controller before connecting.</p>
+        <div class="actions">
+          <button id="connect" type="button" class="primary">Connect clock</button>
+          <button id="disconnect" type="button" hidden>Disconnect</button>
+        </div>
+        <div class="clock-controls">
+          <label for="mode">Display mode</label>
+          <div class="actions mode-actions">
+            <select id="mode"><option value="2">Clock</option><option value="1">Calendar</option></select>
+            <button id="sync-clock" type="button" disabled>Sync time &amp; mode</button>
+          </div>
+        </div>
+        <p class="note" id="device-status" role="status">Connect to read the firmware version.</p>
+      </section>
+      <section class="card" aria-labelledby="event-heading">
+        <div class="card-top"><h2 id="event-heading">Event countdown</h2></div>
+        <form id="event-form">
+          <div class="fields">
+            <div><label for="event-title">Event name</label><input id="event-title" autocomplete="off" maxlength="24" placeholder="Next Thai Trip" required></div>
+            <div><label for="event-date">Target date</label><input id="event-date" type="date" required></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="send-event" type="submit" disabled>Send countdown</button>
+            <button id="clear-event" type="button" disabled>Clear on clock</button>
+          </div>
+        </form>
+        <p class="note" id="event-status" role="status">The clock counts calendar days in Singapore time.</p>
+      </section>
+      <section class="card" aria-labelledby="weather-heading">
+        <div class="card-top"><h2 id="weather-heading">Singapore weather</h2><span>7-day rain forecast</span></div>
+        <div id="forecast-grid" class="forecast" aria-label="Seven-day Singapore rain forecast"></div>
+        <p class="note">Each value is the highest hourly precipitation chance for that day. Data from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>.</p>
+        <div class="actions">
+          <button class="primary" id="send-forecast" type="button" disabled>Fetch &amp; send weather</button>
+          <button id="preview-forecast" type="button">Refresh preview</button>
+        </div>
+        <p class="note" id="weather-status" role="status">Sending weather requires the Singapore English firmware.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

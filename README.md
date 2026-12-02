@@ -1,3 +1,5 @@
+> **English Singapore edition (this fork, branch `english-sg`).** English all-in-one clock face with a Singapore calendar, weather and countdowns, and a no-flash minute refresh for the 4.2" SSD1683 three-colour panel. See **[sg/README.md](sg/README.md)** for install steps. Original project: [tsl0922/EPD-nRF5](https://github.com/tsl0922/EPD-nRF5).
+
 # EPD-nRF5
 
 E-paper display calendar firmware with support for Chinese lunar calendar, solar terms, and holiday schedules. It can also transmit images via Bluetooth to the e-paper display for use as a digital photo frame. The calendar interface is adapted for common 4.2-inch and 7.5-inch e-paper resolutions, and the same firmware can drive different screen sizes (screen size and driver can be switched online through the web interface).
