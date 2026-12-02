@@ -16,6 +16,7 @@
 #define large_layout(data) ((data)->height >= 400)
 
 static const char* const weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+static const char* const weekdays_full[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 static const char* const zodiac[] = {"Monkey", "Rooster", "Dog", "Pig", "Rat", "Ox",
@@ -344,18 +345,51 @@ static void Draw7Number(Adafruit_GFX *gfx, int16_t n, uint16_t xLoc, uint16_t yL
 }
 // clang-format on
 
-static int16_t clock_time_x(uint16_t width, uint16_t scale) {
-    return (width - 4 * (11 * scale + 2) - 4 * scale) / 2;
+static const char* const months_full[] = {"January", "February", "March", "April", "May", "June",
+                                          "July", "August", "September", "October", "November", "December"};
+static const char* const sg_holiday_names[] = {"New Year's Day", "Chinese New Year", "CNY Day 2",
+                                               "Hari Raya Puasa", "Good Friday", "Labour Day", "Hari Raya Haji",
+                                               "Vesak Day", "National Day", "Deepavali", "Christmas Day"};
+// Singapore public holidays as {days since 1970-01-01, name index | 0x80 for an observed Monday}.
+// Source: MOM press releases "Public Holidays for 2026" (16 Jun 2025) and "for 2027" (18 Jun 2026).
+// Add the next year here when MOM publishes it (usually in June).
+static const struct {
+    uint16_t day;
+    uint8_t name;
+} sg_holidays[] = {
+    {20454, 0},   {20501, 1},   {20502, 2},  {20533, 3},   {20546, 4},  {20574, 5},  {20600, 6},
+    {20604, 7},   {20605, 135}, {20674, 8},  {20675, 136}, {20765, 9},  {20766, 137}, {20812, 10},  // 2026
+    {20819, 0},   {20855, 1},   {20856, 2},  {20857, 130}, {20887, 3},  {20903, 4},  {20939, 5},
+    {20955, 6},   {20958, 7},   {21039, 8},  {21119, 9},   {21177, 10},                             // 2027
+};
+#define SG_HOLIDAY_COUNT (sizeof(sg_holidays) / sizeof(sg_holidays[0]))
+
+static bool sg_is_holiday(uint32_t day) {
+    for (uint8_t i = 0; i < SG_HOLIDAY_COUNT; i++)
+        if (sg_holidays[i].day == day) return true;
+    return false;
 }
 
-static int16_t clock_time_y(uint16_t height, uint16_t scale) {
-    return (height - (20 * scale + 4)) / 2;
+static int8_t sg_next_holiday(uint32_t today) {
+    for (uint8_t i = 0; i < SG_HOLIDAY_COUNT; i++)
+        if (sg_holidays[i].day >= today) return i;
+    return -1;
 }
 
-static void DrawTime(Adafruit_GFX* gfx, tm_t* tm, uint16_t width, uint16_t height) {
-    uint16_t cS = height / 45;
-    int16_t x = clock_time_x(width, cS);
-    int16_t y = clock_time_y(height, cS);
+static uint8_t days_in_month(uint16_t year, uint8_t mon) {
+    static const uint8_t days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    return days[mon] + (mon == 1 && leap);
+}
+
+// Clock face layout (400 x 300). The time block stays black and white only, because the
+// minute refresh is a black/white differential refresh; red is used elsewhere and changes
+// only with the hourly full refresh.
+enum { TIME_SCALE = 4, TIME_X = 10, TIME_Y = 48, CAL_X = 236, CAL_Y = 40, CAL_CW = 23, CAL_CH = 16 };
+
+static int16_t clock_time_width(uint16_t scale) { return 4 * (11 * scale + 2) + 4 * scale; }
+
+static void DrawTime(Adafruit_GFX* gfx, tm_t* tm, int16_t x, int16_t y, uint16_t cS) {
     Draw7Number(gfx, tm->tm_hour, x, y, cS, GFX_BLACK, GFX_WHITE, 2);
     x += 2 * (11 * cS + 2) + cS;
     GFX_fillRect(gfx, x, y + 4.5 * cS + 1, 2 * cS, 2 * cS, GFX_BLACK);
@@ -364,89 +398,159 @@ static void DrawTime(Adafruit_GFX* gfx, tm_t* tm, uint16_t width, uint16_t heigh
     Draw7Number(gfx, tm->tm_min, x, y, cS, GFX_BLACK, GFX_WHITE, 2);
 }
 
-static void DrawClock(Adafruit_GFX* gfx, tm_t* tm, gui_data_t* data) {
-    uint8_t padding = large_layout(data) ? 100 : 40;
+static void print_centered(Adafruit_GFX* gfx, int16_t cx, int16_t y, const char* text) {
+    GFX_setCursor(gfx, cx - GFX_getUTF8Width(gfx, text) / 2, y);
+    GFX_printf(gfx, "%s", text);
+}
+
+static void DrawMonthGrid(Adafruit_GFX* gfx, tm_t* tm, uint32_t today, uint8_t week_start) {
+    static const char* const initials[] = {"S", "M", "T", "W", "T", "F", "S"};
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
     GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
-    GFX_setCursor(gfx, padding, 36);
-    GFX_setFont(gfx, u8g2_font_helvB18_tn);
-    GFX_printf(gfx, "%u", tm->tm_mday);
-    gfx->tx += 5;
-    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
-    GFX_printf(gfx, "%s", months[tm->tm_mon]);
-    gfx->tx += 5;
-    GFX_setFont(gfx, u8g2_font_helvB18_tn);
-    GFX_printf(gfx, "%d", tm->tm_year + YEAR0);
-
-    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
-
-    GFX_setCursor(gfx, padding, 58);
-    GFX_printf(gfx, "%s", weekdays[tm->tm_wday]);
-    DrawBattery(gfx, data->width - padding, 25, 20, data->voltage);
-
-    char temp[16] = "SG temp --";
-    if (data->rain && data->rain->temperature_time &&
-        data->timestamp + 900 >= data->rain->temperature_time &&
-        data->timestamp <= data->rain->temperature_time + 3 * 3600)
-        snprintf(temp, sizeof(temp), "SG %d℃", data->rain->temperature_c);
-    GFX_setCursor(gfx, data->width - padding - GFX_getUTF8Width(gfx, temp), 58);
-    GFX_printf(gfx, "%s", temp);
-
-    GFX_drawFastHLine(gfx, padding - 10, 68, data->width - 2 * (padding - 10), GFX_BLACK);
-
-    DrawTime(gfx, tm, data->width, data->height);
-
-    GFX_drawFastHLine(gfx, padding - 10, data->height - 68, data->width - 2 * (padding - 10), GFX_BLACK);
-
-    int16_t footer_y = data->height - 38;
-    GFX_setCursor(gfx, padding, footer_y + 20);
-    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
-    GFX_printf(gfx, "Week %u", GetWeekOfYear(tm->tm_year, tm->tm_mon, tm->tm_mday, tm->tm_wday));
-
-    uint32_t today = data->timestamp / SEC_PER_DY;
-    const char* weather_label = "SG rain today";
-    int16_t weather_x = data->width - padding - GFX_getUTF8Width(gfx, weather_label);
-    GFX_setCursor(gfx, weather_x, footer_y);
-    GFX_printf(gfx, "%s", weather_label);
-
-    char remaining[16] = "Sync needed";
-    if (data->rain && data->rain->first_day && today >= data->rain->first_day) {
-        uint32_t offset = today - data->rain->first_day;
-        if (offset < SG_FORECAST_DAYS && data->rain->precipitation[offset] <= 100)
-            snprintf(remaining, sizeof(remaining), "%u%% chance", data->rain->precipitation[offset]);
+    char title[16];
+    snprintf(title, sizeof(title), "%s", months_full[tm->tm_mon]);
+    print_centered(gfx, CAL_X + 7 * CAL_CW / 2, CAL_Y + 10, title);
+    for (uint8_t i = 0; i < 7; i++) {
+        uint8_t wday = (week_start + i) % 7;
+        GFX_setTextColor(gfx, wday == 0 ? GFX_RED : GFX_BLACK, GFX_WHITE);
+        print_centered(gfx, CAL_X + i * CAL_CW + CAL_CW / 2, CAL_Y + 26, initials[wday]);
     }
-    GFX_setCursor(gfx, data->width - padding - GFX_getUTF8Width(gfx, remaining), footer_y + 20);
-    GFX_printf(gfx, "%s", remaining);
+    GFX_drawFastHLine(gfx, CAL_X, CAL_Y + 30, 7 * CAL_CW, GFX_BLACK);
 
-    const gui_countdown_t* event = data->countdown;
-    if (event && event->target) {
-        uint32_t event_day = event->target / SEC_PER_DY;
-        if (event_day < today) return;
-
-        int16_t center = data->width / 2;
-        int16_t left_space = center - padding - GFX_getUTF8Width(gfx, "Week 53") - 8;
-        int16_t right_space = weather_x - 8 - center;
-        int16_t width = 2 * (left_space < right_space ? left_space : right_space);
-        if (width <= 0) return;
-
-        int16_t visible = event->width < width ? event->width : width;
-        int16_t x = center - visible / 2;
-        int16_t title_height = event->height < 23 ? event->height : 23;
-        int16_t y = footer_y - title_height;
-        unsigned int stride = (event->width + 7u) / 8u;
-        for (int16_t row = 0; row < title_height; ++row) {
-            for (int16_t col = 0; col < visible; ++col) {
-                if (event->bitmap[row * stride + col / 8] & (0x80u >> (col % 8)))
-                    GFX_drawPixel(gfx, x + col, y + row, GFX_BLACK);
-            }
+    uint8_t first_wday = (tm->tm_wday + 35 - (tm->tm_mday - 1)) % 7;
+    uint8_t offset = (first_wday + 7 - week_start) % 7;
+    uint8_t count = days_in_month(tm->tm_year + YEAR0, tm->tm_mon);
+    for (uint8_t d = 1; d <= count; d++) {
+        uint8_t cell = offset + d - 1;
+        int16_t x = CAL_X + (cell % 7) * CAL_CW, y = CAL_Y + 33 + (cell / 7) * CAL_CH;
+        uint32_t day = today - tm->tm_mday + d;
+        bool red = (first_wday + d - 1) % 7 == 0 || sg_is_holiday(day);
+        char num[3];
+        snprintf(num, sizeof(num), "%u", d);
+        if (d == tm->tm_mday) {
+            GFX_fillRect(gfx, x + 1, y, CAL_CW - 2, CAL_CH - 1, red ? GFX_RED : GFX_BLACK);
+            GFX_setTextColor(gfx, GFX_WHITE, red ? GFX_RED : GFX_BLACK);
+        } else {
+            GFX_setTextColor(gfx, red ? GFX_RED : GFX_BLACK, GFX_WHITE);
         }
+        print_centered(gfx, x + CAL_CW / 2, y + 12, num);
+    }
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+}
 
-        uint32_t days = event_day - today;
-        if (days == 0)
-            snprintf(remaining, sizeof(remaining), "Today");
-        else
-            snprintf(remaining, sizeof(remaining), "%lu day%s", (unsigned long)days, days == 1 ? "" : "s");
-        GFX_setCursor(gfx, center - GFX_getUTF8Width(gfx, remaining) / 2, footer_y + 20);
-        GFX_printf(gfx, "%s", remaining);
+static void print_days(Adafruit_GFX* gfx, int16_t x, int16_t y, uint32_t days) {
+    GFX_setCursor(gfx, x, y);
+    if (days == 0) {
+        GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+        GFX_printf(gfx, "Today");
+        return;
+    }
+    GFX_setFont(gfx, u8g2_font_helvB18_tn);
+    GFX_printf(gfx, "%lu", (unsigned long)days);
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_printf(gfx, days == 1 ? " day" : " days");
+}
+
+static void DrawClock(Adafruit_GFX* gfx, tm_t* tm, gui_data_t* data) {
+    uint32_t today = data->timestamp / SEC_PER_DY;
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+
+    // Header: date, weekday, week number, battery.
+    GFX_setFont(gfx, u8g2_font_helvB18_tn);
+    GFX_setCursor(gfx, 12, 30);
+    GFX_printf(gfx, "%u", tm->tm_mday);
+    int16_t tx = gfx->tx + 7;
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setCursor(gfx, tx, 17);
+    GFX_printf(gfx, "%s %u", months_full[tm->tm_mon], tm->tm_year + YEAR0);
+    GFX_setCursor(gfx, tx, 30);
+    GFX_printf(gfx, "%s", weekdays_full[tm->tm_wday]);
+    char week[12];
+    snprintf(week, sizeof(week), "Week %u", GetWeekOfYear(tm->tm_year, tm->tm_mon, tm->tm_mday, tm->tm_wday));
+    GFX_setCursor(gfx, 388 - GFX_getUTF8Width(gfx, week), 30);
+    GFX_printf(gfx, "%s", week);
+    DrawBattery(gfx, 386, 6, 20, data->voltage);
+    GFX_drawFastHLine(gfx, 6, 37, 388, GFX_BLACK);
+
+    // Time (black/white only) and month calendar.
+    DrawTime(gfx, tm, 6 + (222 - clock_time_width(TIME_SCALE)) / 2, TIME_Y, TIME_SCALE);
+    DrawMonthGrid(gfx, tm, today, data->week_start);
+    GFX_drawFastVLine(gfx, 230, 43, 165, GFX_BLACK);
+
+    // Weather: Singapore temperature and today's rain chance.
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setCursor(gfx, 16, 162);
+    GFX_printf(gfx, "Temperature");
+    GFX_setCursor(gfx, 124, 162);
+    GFX_printf(gfx, "Rain today");
+    bool temp_ok = data->rain && data->rain->temperature_time &&
+                   data->timestamp + 900 >= data->rain->temperature_time &&
+                   data->timestamp <= data->rain->temperature_time + 3 * 3600;
+    GFX_setCursor(gfx, 16, 194);
+    if (temp_ok) {
+        GFX_setFont(gfx, u8g2_font_helvB18_tn);
+        GFX_printf(gfx, "%d", data->rain->temperature_c);
+        GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+        GFX_printf(gfx, " ℃");
+    } else {
+        GFX_printf(gfx, "-- (sync)");
+    }
+    GFX_setCursor(gfx, 124, 194);
+    if (data->rain && data->rain->first_day && today >= data->rain->first_day &&
+        today - data->rain->first_day < SG_FORECAST_DAYS &&
+        data->rain->precipitation[today - data->rain->first_day] <= 100) {
+        GFX_setFont(gfx, u8g2_font_helvB18_tn);
+        GFX_printf(gfx, "%u", data->rain->precipitation[today - data->rain->first_day]);
+        GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+        GFX_printf(gfx, " %%");
+    } else {
+        GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+        GFX_printf(gfx, "-- (sync)");
+    }
+    GFX_drawFastHLine(gfx, 6, 214, 388, GFX_BLACK);
+
+    // Countdowns: the portal event (left, title drawn at 2x) and the next Singapore public holiday (right).
+    const gui_countdown_t* event = data->countdown;
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setCursor(gfx, 16, 232);
+    if (event && event->target && event->target / SEC_PER_DY >= today) {
+        GFX_printf(gfx, "Countdown");
+        // The portal sends a 1-bit title picture (bold 12 px, up to 104 x 15). Draw each pixel
+        // as a 2 x 2 block when it fits, so the title is twice as large and heavier.
+        uint8_t scale = event->width * 2 <= 214 && event->height * 2 <= 32 ? 2 : 1;
+        int16_t visible = event->width * scale <= 214 ? event->width : 214 / scale;
+        int16_t rows = event->height * scale <= 32 ? event->height : 32 / scale;
+        unsigned int stride = (event->width + 7u) / 8u;
+        for (int16_t row = 0; row < rows; ++row)
+            for (int16_t col = 0; col < visible; ++col)
+                if (event->bitmap[row * stride + col / 8] & (0x80u >> (col % 8)))
+                    GFX_fillRect(gfx, 14 + col * scale, 238 + row * scale, scale, scale, GFX_BLACK);
+        print_days(gfx, 16, 294, event->target / SEC_PER_DY - today);
+    } else {
+        GFX_printf(gfx, "Countdown: none set");
+    }
+    GFX_drawFastVLine(gfx, 234, 220, 76, GFX_BLACK);
+
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setCursor(gfx, 244, 232);
+    GFX_printf(gfx, "Next public holiday");
+    int8_t h = sg_next_holiday(today);
+    if (h >= 0) {
+        uint8_t name = sg_holidays[h].name;
+        uint32_t day = sg_holidays[h].day;
+        tm_t when = {0};
+        transformTime(day * SEC_PER_DY, &when);
+        GFX_setTextColor(gfx, GFX_RED, GFX_WHITE);
+        GFX_setCursor(gfx, 244, 250);
+        GFX_printf(gfx, "%s", sg_holiday_names[name & 0x7F]);
+        GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+        GFX_setCursor(gfx, 244, 266);
+        GFX_printf(gfx, "%s %u %s%s", weekdays[when.tm_wday], when.tm_mday, months[when.tm_mon],
+                   name & 0x80 ? " (observed)" : "");
+        print_days(gfx, 244, 294, day - today);
+    } else {
+        GFX_setCursor(gfx, 244, 250);
+        GFX_printf(gfx, "Add the next MOM list");
     }
 }
 

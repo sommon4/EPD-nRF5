@@ -13,7 +13,7 @@ typedef struct {
     uint32_t target;
     uint8_t width;
     uint8_t height;
-    uint8_t bitmap[256];
+    uint8_t bitmap[1024];
 } gui_countdown_t;
 
 enum { SG_FORECAST_DAYS = 7, SG_FORECAST_MISSING = 255 };

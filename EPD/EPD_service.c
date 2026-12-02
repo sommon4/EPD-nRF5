@@ -40,8 +40,8 @@ static uint16_t completed_refreshes;
 // from the portal; a black/white differential refresh for the other minutes.
 enum { PARTIAL_UNTESTED = 0, PARTIAL_WORKING = 1, PARTIAL_DISABLED = 2 };
 enum { PARTIAL_MIN_MS = 300, PARTIAL_MAX_MS = 12000 };
-static uint8_t partial_variant = 2;  // 0: full every minute, 1: 90 C, 2: built-in sensor, 3: partial_temp,
-                                     // 4: waveform table partial_lut
+static uint8_t partial_variant = 4;  // 0: full every minute, 1: 90 C, 2: built-in sensor, 3: partial_temp,
+                                     // 4: waveform table partial_lut (default)
 static uint8_t partial_temp = 25;    // mode 3 waveform temperature, degrees C
 static int8_t sensor_temp = -128;    // last built-in sensor reading, -128 = not read
 static uint8_t partial_state;
@@ -54,26 +54,29 @@ static bool needs_full = true;
 #define CLOCK_REFRESH_TAG 0xA0
 static uint8_t stored_clock_refresh(const epd_config_t* config) {
     uint8_t value = config->clock_refresh;
-    return (value & 0xF8) == CLOCK_REFRESH_TAG && (value & 0x07) <= 4 ? value & 0x07 : 2;
+    return (value & 0xF8) == CLOCK_REFRESH_TAG && (value & 0x07) <= 4 ? value & 0x07 : 4;
 }
 
 // Mode 4 waveform table for SSD1683 black/white mode (0x32, 227 bytes): five LUT blocks
 // (LUTC, LUTBB, LUTWB, LUTBW, LUTWW) of six 7-byte rows {RP, A, B, C, D, SR_AB, SR_CD};
 // each phase byte = VS << 6 | frames, VS 00 VSS, 01 VSH1 (black), 10 VSL (white).
 // Then two reserved rows, FR (0x02 = 50 Hz) and two XON bytes. Layout: Waveshare
-// EPD_4in2_V2 / Adafruit SSD1683_GRAY4_LUT; polarity: GxEPD2 SSD1680 lut_partial.
-// Only pixels that change are driven: LUTWB (black -> white) VSL, LUTBW (white -> black) VSH1.
-enum { LUT_ROW = 7, LUT_BLOCK = 6 * LUT_ROW, LUT_SIZE = 227, LUT_FRAMES = 15, LUT_REPEAT = 2 };
+// EPD_4in2_V2 / Adafruit SSD1683_GRAY4_LUT. Only pixels that change are driven.
+// Tested on this clock (2 Dec 2026): VSH1 drives to white and VSL to black (the opposite of
+// GxEPD2's SSD1680 table), and pixels turning white need an extra phase to lose a grey trace.
+enum { LUT_ROW = 7, LUT_BLOCK = 6 * LUT_ROW, LUT_SIZE = 227, LUT_FRAMES = 15, LUT_REPEAT = 2, LUT_WHITE_EXTRA = 30 };
 static uint8_t partial_lut[LUT_SIZE];
 static bool partial_lut_uploaded;
 
 static void partial_lut_default(void) {
-    static const uint8_t vs[5] = {0, 0, 2, 1, 0};
+    // LUTC, LUTBB, LUTWB (black -> white: VSH1), LUTBW (white -> black: VSL), LUTWW
+    static const uint8_t vs[5] = {0, 0, 1, 2, 0};
     memset(partial_lut, 0, sizeof(partial_lut));
     for (uint8_t block = 0; block < 5; block++) {
         uint8_t* row = &partial_lut[block * LUT_BLOCK];
         row[0] = LUT_REPEAT;
         row[1] = (uint8_t)(vs[block] << 6 | LUT_FRAMES);
+        row[2] = (uint8_t)((block == 2 ? 1 << 6 : 0) | LUT_WHITE_EXTRA);  // extra phase, white only
         row[5] = 1;
         row[6] = 1;
     }
