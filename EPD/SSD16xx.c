@@ -39,18 +39,29 @@ void SSD16xx_Init(epd_model_t* epd) {
     EPD_WriteCmd(SSD16xx_SW_RESET);
     SSD16xx_WaitBusy(200);
 
-    EPD_Write(SSD16xx_BORDER_CTRL, 0x01);
+    uint8_t border_waveform = 0x01;
+    if (epd->ic == DRV_IC_SSD1683) {
+        // SSD1683 400 x 300 BWR full-refresh configuration.
+        // Reference: Good Display GDEY042Z98 and its GxEPD2 driver.
+        uint16_t gate_end = epd->height - 1;
+        EPD_Write(SSD16xx_GDO_CTR, (uint8_t)gate_end, (uint8_t)(gate_end >> 8), 0x00);
+        border_waveform = 0x05;
+    }
+    EPD_Write(SSD16xx_BORDER_CTRL, border_waveform);
     EPD_Write(SSD16xx_TSENSOR_CTRL, 0x80);
 
     SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
 }
 
 static void SSD16xx_Refresh(epd_model_t* epd) {
-    EPD_Write(SSD16xx_DISP_CTRL1, epd->color == COLOR_BWR ? 0x80 : 0x40, 0x00);
+    uint8_t control = epd->color == COLOR_BWR ? 0x80 : 0x40;
+    if (epd->ic == DRV_IC_SSD1683) control = 0x00;
+    EPD_Write(SSD16xx_DISP_CTRL1, control, 0x00);
 
     EPD_DEBUG("refresh begin");
-    EPD_DEBUG("temperature: %d", SSD16xx_ReadTemp(epd));
+    if (epd->ic != DRV_IC_SSD1683) EPD_DEBUG("temperature: %d", SSD16xx_ReadTemp(epd));
     SSD16xx_Update(0xF7);
+    if (epd->ic == DRV_IC_SSD1683) delay(2);
     SSD16xx_WaitBusy(UINT16_MAX);
     EPD_DEBUG("refresh end");
     SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);  // DO NOT REMOVE!
@@ -62,7 +73,8 @@ void SSD16xx_Clear(epd_model_t* epd, bool refresh) {
     SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
 
     EPD_FillRAM(SSD16xx_WRITE_RAM1, 0xFF, ram_bytes);
-    EPD_FillRAM(SSD16xx_WRITE_RAM2, 0xFF, ram_bytes);
+    if (epd->ic == DRV_IC_SSD1683) SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    EPD_FillRAM(SSD16xx_WRITE_RAM2, epd->ic == DRV_IC_SSD1683 ? 0x00 : 0xFF, ram_bytes);
 
     if (refresh) SSD16xx_Refresh(epd);
 }
@@ -79,30 +91,41 @@ void SSD16xx_WriteImage(epd_model_t* epd, uint8_t* black, uint8_t* color, uint16
     for (uint16_t i = 0; i < h; i++) {
         for (uint16_t j = 0; j < w / 8; j++) EPD_WriteByte(black ? black[j + i * wb] : 0xFF);
     }
+    const bool invert_red = epd->ic == DRV_IC_SSD1683;
+    if (invert_red) SSD16xx_SetWindow(epd, x, y, w, h);
     EPD_WriteCmd(SSD16xx_WRITE_RAM2);
     for (uint16_t i = 0; i < h; i++) {
         for (uint16_t j = 0; j < w / 8; j++) {
-            if (epd->color == COLOR_BWR)
-                EPD_WriteByte(color ? color[j + i * wb] : 0xFF);
-            else
-                EPD_WriteByte(black[j + i * wb]);
+            if (epd->color == COLOR_BWR) {
+                uint8_t pixel = color ? color[j + i * wb] : 0xFF;
+                EPD_WriteByte(invert_red ? (uint8_t)~pixel : pixel);
+            } else {
+                EPD_WriteByte(black ? black[j + i * wb] : 0xFF);
+            }
         }
     }
 }
 
 void SSD16xx_WriteRam(epd_model_t* epd, bool begin, bool black, uint8_t* data, uint8_t len) {
-    if (begin && black) SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
+    bool invert_red = epd->ic == DRV_IC_SSD1683 && !black;
+    if (begin && (black || invert_red)) SSD16xx_SetWindow(epd, 0, 0, epd->width, epd->height);
     if (begin) {
         if (epd->color == COLOR_BWR)
             EPD_WriteCmd(black ? SSD16xx_WRITE_RAM1 : SSD16xx_WRITE_RAM2);
         else
             EPD_WriteCmd(SSD16xx_WRITE_RAM1);
     }
-    EPD_WriteData(data, len);
+    if (invert_red) {
+        uint8_t native_red[UINT8_MAX];
+        for (uint8_t i = 0; i < len; i++) native_red[i] = (uint8_t)~data[i];
+        EPD_WriteData(native_red, len);
+    } else {
+        EPD_WriteData(data, len);
+    }
 }
 
 void SSD16xx_Sleep(epd_model_t* epd) {
-    EPD_Write(SSD16xx_SLEEP_MODE, 0x01);
+    EPD_Write(SSD16xx_SLEEP_MODE, epd->ic == DRV_IC_SSD1683 ? 0x11 : 0x01);
     delay(100);
 }
 
@@ -125,3 +148,6 @@ const epd_model_t epd_ssd1619_420_bw = {SSD1619_420_BW, COLOR_BW, &epd_drv_ssd16
 const epd_model_t epd_ssd1677_750_bwr = {SSD1677_750_HD_BWR, COLOR_BWR, &epd_drv_ssd16xx, DRV_IC_SSD1677, 880, 528};
 // SSD1677 880x528 Black/White
 const epd_model_t epd_ssd1677_750_bw = {SSD1677_750_HD_BW, COLOR_BW, &epd_drv_ssd16xx, DRV_IC_SSD1677, 880, 528};
+
+// SSD1683 400 x 300 black/white/red, model ID reported by epdiy firmware.
+const epd_model_t epd_ssd1683_420_bwr = {SSD1683_420_BWR, COLOR_BWR, &epd_drv_ssd16xx, DRV_IC_SSD1683, 400, 300};

@@ -14,6 +14,7 @@
 
 #include <string.h>
 
+#include "EPD_countdown.h"
 #include "app_scheduler.h"
 #include "ble_srv_common.h"
 #include "main.h"
@@ -24,12 +25,16 @@
 #include "sdk_macros.h"
 
 #if defined(S112)
-#define EPD_CFG_52811 {0x14, 0x13, 0x06, 0x05, 0x04, 0x03, 0x02, 0x02, 0xFF, 0x12, 0x07}
+#define EPD_CFG_52811 {0x14, 0x13, 0x06, 0x05, 0x04, 0x03, 0x02, SSD1683_420_BWR, 0xFF, 0x12, 0x07}
 #define EPD_CFG_52810 {0x14, 0x13, 0x12, 0x11, 0x10, 0x0F, 0x0E, 0x02, 0xFF, 0x0D, 0x02}
 #else
 #define EPD_CFG_DEFAULT {0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x03, 0x09, 0x03}
 // #define EPD_CFG_DEFAULT {0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x07}
 #endif
+
+static epd_countdown_t countdown;
+static gui_rain_forecast_t singapore_forecast;
+static uint16_t completed_refreshes;
 
 static uint32_t rle_decompress_from(const uint8_t* src, uint32_t src_len, uint32_t* src_pos, uint8_t* dst,
                                     uint32_t dst_len) {
@@ -59,6 +64,7 @@ static void epd_gui_update(void* p_event_data, uint16_t event_size) {
     epd_gui_update_event_t* event = (epd_gui_update_event_t*)p_event_data;
     ble_epd_t* p_epd = event->p_epd;
 
+    bool is_clock = p_epd->config.display_mode == MODE_CLOCK;
     EPD_GPIO_Init();
     epd_model_t* epd = epd_init((epd_model_id_t)p_epd->config.model_id);
     gui_data_t data = {
@@ -67,20 +73,21 @@ static void epd_gui_update(void* p_event_data, uint16_t event_size) {
         .width = epd->width,
         .height = epd->height,
         .timestamp = event->timestamp,
-        .week_start = p_epd->config.week_start,
-        .temperature = epd->drv->read_temp(epd),
         .voltage = EPD_ReadVoltage(),
+        .week_start = p_epd->config.week_start,
+        .countdown = &countdown.active,
+        .rain = &singapore_forecast,
     };
-
-    uint16_t dev_name_len = sizeof(data.ssid);
-    uint32_t err_code = sd_ble_gap_device_name_get((uint8_t*)data.ssid, &dev_name_len);
-    if (err_code == NRF_SUCCESS && dev_name_len > 0) data.ssid[dev_name_len] = '\0';
+    uint16_t dev_name_len = sizeof(data.ssid) - 1;
+    if (!is_clock)
+        sd_ble_gap_device_name_get((uint8_t*)data.ssid, &dev_name_len);
 
     DrawGUI(&data, (buffer_callback)epd->drv->write_image, epd);
     epd->drv->refresh(epd);
     epd->drv->sleep(epd);
     nrf_delay_ms(200);  // for sleep
     EPD_GPIO_Uninit();
+    completed_refreshes++;
 
     app_feed_wdt();
 }
@@ -103,6 +110,7 @@ static void on_connect(ble_epd_t* p_epd, ble_evt_t* p_ble_evt) {
 static void on_disconnect(ble_epd_t* p_epd, ble_evt_t* p_ble_evt) {
     UNUSED_PARAMETER(p_ble_evt);
     p_epd->conn_handle = BLE_CONN_HANDLE_INVALID;
+    epd_countdown_cancel_pending(&countdown);
     if (p_epd->epd) {
         p_epd->epd->drv->sleep(p_epd->epd);
         nrf_delay_ms(200);  // for sleep
@@ -209,6 +217,45 @@ static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t len
                 epd_config_write(&p_epd->config);
             }
             break;
+
+        case EPD_CMD_SET_COUNTDOWN:
+            epd_countdown_receive(&countdown, &p_data[1], length - 1);
+            break;
+
+        case EPD_CMD_SET_SG_FORECAST: {
+            enum { RAIN_LENGTH = 3 + SG_FORECAST_DAYS, WEATHER_LENGTH = RAIN_LENGTH + 5 };
+            if ((length != 6 && length != RAIN_LENGTH && length != WEATHER_LENGTH) ||
+                !(p_data[1] || p_data[2])) return;
+            uint8_t count = length == 6 ? 3 : SG_FORECAST_DAYS;
+            for (uint8_t i = 0; i < count; ++i) {
+                if (p_data[i + 3] > 100 && p_data[i + 3] != SG_FORECAST_MISSING) return;
+            }
+            if (length == WEATHER_LENGTH) {
+                const uint8_t* reading = &p_data[RAIN_LENGTH];
+                int8_t temperature = (int8_t)reading[0];
+                if (temperature < -40 || temperature > 60) return;
+                uint32_t measured = (uint32_t)reading[1] << 24 | (uint32_t)reading[2] << 16 |
+                                    (uint32_t)reading[3] << 8 | reading[4];
+                if (!measured || measured / 86400 != ((uint16_t)p_data[1] << 8 | p_data[2])) return;
+                singapore_forecast.temperature_c = temperature;
+                singapore_forecast.temperature_time = measured;
+            }
+            singapore_forecast.first_day = (uint16_t)p_data[1] << 8 | p_data[2];
+            memset(singapore_forecast.precipitation, SG_FORECAST_MISSING, SG_FORECAST_DAYS);
+            memcpy(singapore_forecast.precipitation, &p_data[3], count);
+        } break;
+
+        case EPD_CMD_GET_SG_STATUS: {
+            if (length != 1) return;
+            uint32_t target = countdown.active.target;
+            uint16_t first_day = singapore_forecast.first_day;
+            uint8_t status[] = {'S', 'G', '3', 0, target >> 24, target >> 16, target >> 8,
+                                target, first_day >> 8, first_day, 0, 0, 0, 0, 0, 0, 0,
+                                singapore_forecast.temperature_time ? (uint8_t)singapore_forecast.temperature_c : 127,
+                                completed_refreshes >> 8, completed_refreshes};
+            memcpy(&status[10], singapore_forecast.precipitation, SG_FORECAST_DAYS);
+            ble_epd_string_send(p_epd, status, sizeof(status));
+        } break;
 
         case EPD_CMD_WRITE_IMAGE: {
             if (length < 3) return;
@@ -327,7 +374,7 @@ static uint32_t epd_service_init(ble_epd_t* p_epd) {
     ble_uuid_t ble_uuid = {0};
     ble_uuid128_t base_uuid = BLE_UUID_EPD_SVC_BASE;
     ble_add_char_params_t add_char_params;
-    uint8_t app_version = APP_VERSION;
+    uint8_t app_version[] = APP_VERSION;
 
     VERIFY_SUCCESS(sd_ble_uuid_vs_add(&base_uuid, &ble_uuid.type));
 
@@ -353,13 +400,21 @@ static uint32_t epd_service_init(ble_epd_t* p_epd) {
     memset(&add_char_params, 0, sizeof(add_char_params));
     add_char_params.uuid = BLE_UUID_APP_VER;
     add_char_params.uuid_type = ble_uuid.type;
-    add_char_params.max_len = sizeof(uint8_t);
-    add_char_params.init_len = sizeof(uint8_t);
-    add_char_params.p_init_value = &app_version;
+    add_char_params.max_len = sizeof(app_version) - 1;
+    add_char_params.init_len = sizeof(app_version) - 1;
+    add_char_params.p_init_value = app_version;
     add_char_params.char_props.read = 1;
     add_char_params.read_access = SEC_OPEN;
 
-    return characteristic_add(p_epd->service_handle, &add_char_params, &p_epd->app_ver_handles);
+    VERIFY_SUCCESS(characteristic_add(p_epd->service_handle, &add_char_params, &p_epd->app_ver_handles));
+
+    uint8_t capabilities[] = {'S', 'G', '3'};
+    ble_gatts_char_handles_t capability_handles;
+    add_char_params.uuid = BLE_UUID_SG_WEATHER_CAPABILITY;
+    add_char_params.max_len = sizeof(capabilities);
+    add_char_params.init_len = sizeof(capabilities);
+    add_char_params.p_init_value = capabilities;
+    return characteristic_add(p_epd->service_handle, &add_char_params, &capability_handles);
 }
 
 void ble_epd_sleep_prepare(ble_epd_t* p_epd) {
@@ -429,7 +484,7 @@ uint32_t ble_epd_string_send(ble_epd_t* p_epd, uint8_t* p_string, uint16_t lengt
 }
 
 void ble_epd_on_timer(ble_epd_t* p_epd, uint32_t timestamp, bool force_update) {
-    // Update calendar on 00:00:00, clock on every minute
+    // Clock mode redraws the whole face on each minute boundary.
     if (force_update || (p_epd->config.display_mode == MODE_CALENDAR && timestamp % 86400 == 0) ||
         (p_epd->config.display_mode == MODE_CLOCK && timestamp % 60 == 0)) {
         epd_gui_update_event_t event = {p_epd, timestamp};

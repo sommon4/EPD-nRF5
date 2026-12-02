@@ -415,6 +415,11 @@
               <FilePath>..\EPD\EPD_service.c</FilePath>
             </File>
             <File>
+              <FileName>EPD_countdown.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\EPD\EPD_countdown.c</FilePath>
+            </File>
+            <File>
               <FileName>UC81xx.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\EPD\UC81xx.c</FilePath>

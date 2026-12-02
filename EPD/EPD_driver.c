@@ -70,13 +70,7 @@ void EPD_GPIO_Load(epd_config_t* cfg) {
     EPD_LED_PIN = cfg->led_pin;
 }
 
-void EPD_GPIO_Init(void) {
-    if (m_driver_refs++ > 0) return;
-
-    pinMode(EPD_DC_PIN, OUTPUT);
-    pinMode(EPD_RST_PIN, OUTPUT);
-    pinMode(EPD_BUSY_PIN, INPUT);
-
+static void EPD_SPI_Init(void) {
     nrf_drv_spi_config_t spi_config = NRF_DRV_SPI_DEFAULT_CONFIG;
     spi_config.sck_pin = EPD_SCLK_PIN;
     spi_config.mosi_pin = EPD_MOSI_PIN;
@@ -86,6 +80,15 @@ void EPD_GPIO_Init(void) {
 #else
     APP_ERROR_CHECK(nrf_drv_spi_init(&spi, &spi_config, NULL));
 #endif
+}
+
+void EPD_GPIO_Init(void) {
+    if (m_driver_refs++ > 0) return;
+
+    pinMode(EPD_DC_PIN, OUTPUT);
+    pinMode(EPD_RST_PIN, OUTPUT);
+    pinMode(EPD_BUSY_PIN, INPUT);
+    EPD_SPI_Init();
 
     if (EPD_BS_PIN != 0xFF) {
         pinMode(EPD_BS_PIN, OUTPUT);
@@ -306,6 +309,7 @@ extern epd_model_t epd_uc8179_750_bw;
 extern epd_model_t epd_uc8179_750_bwr;
 extern epd_model_t epd_ssd1619_420_bwr;
 extern epd_model_t epd_ssd1619_420_bw;
+extern epd_model_t epd_ssd1683_420_bwr;
 extern epd_model_t epd_ssd1677_750_bwr;
 extern epd_model_t epd_ssd1677_750_bw;
 extern epd_model_t epd_jd79668_420_bwry;
@@ -316,7 +320,7 @@ static epd_model_t* epd_models[] = {
     &epd_uc8176_420_bw,    &epd_uc8176_420_bwr,   &epd_uc8159_583_bw,   &epd_uc8159_583_bwr, &epd_uc8159_750_bw,
     &epd_uc8159_750_bwr,   &epd_uc8179_583_bw,    &epd_uc8179_583_bwr,  &epd_uc8179_750_bw,  &epd_uc8179_750_bwr,
     &epd_ssd1619_420_bwr,  &epd_ssd1619_420_bw,   &epd_ssd1677_750_bwr, &epd_ssd1677_750_bw, &epd_jd79668_420_bwry,
-    &epd_jd79665_750_bwry, &epd_jd79665_583_bwry,
+    &epd_jd79665_750_bwry, &epd_jd79665_583_bwry, &epd_ssd1683_420_bwr,
 };
 
 epd_model_t* epd_init(epd_model_id_t id) {
